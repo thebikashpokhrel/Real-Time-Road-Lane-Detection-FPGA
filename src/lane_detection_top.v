@@ -1,5 +1,5 @@
 `timescale 1ns / 1ps
-module canny_edge(
+module lane_detection_top(
     input axi_clk,
     input axi_rst_n,
     //slave
@@ -7,16 +7,12 @@ module canny_edge(
     input [7:0] pixel_in,
     output pixel_out_ready,
     //master
-    output pixel_out_valid,
-    output [7:0] pixel_out,
-    input pixel_in_ready,
-    //interrupt signal
-    output interrupt
+    output vote_done,
+    output signed [9:0] rho_out,
+    output [4:0] theta_out
 );
     
     wire rst = !axi_rst_n;
-    wire axis_prog_full;
-    assign pixel_out_ready = !axis_prog_full;
 
     //Gaussian Blur
     wire [71:0] gauss_window;
@@ -111,8 +107,8 @@ module canny_edge(
         .out_intr()
     );
 
-    wire [7:0] final_edge_out;
-    wire final_valid;
+    wire [7:0] edge_out;
+    wire edge_valid;
 
     hysteresis HYST(
         .clk(axi_clk), .rst(rst),
@@ -120,20 +116,63 @@ module canny_edge(
         .p10(hyst_window[47:40]), .p11(hyst_window[39:32]), .p12(hyst_window[31:24]),
         .p20(hyst_window[23:16]), .p21(hyst_window[15:8]),  .p22(hyst_window[7:0]),
         .in_valid(hyst_in_valid),
-        .out(final_edge_out),
-        .out_valid(final_valid)
+        .out(edge_out),
+        .out_valid(edge_valid)
     );
 
-    // Output FIFO
-    fifo_generator_0 OB (
-      .s_aclk(axi_clk), .s_aresetn(axi_rst_n),
-      .s_axis_tvalid(final_valid),
-      .s_axis_tready(),
-      .s_axis_tdata(final_edge_out),
-      .m_axis_tvalid(pixel_out_valid),
-      .m_axis_tready(pixel_in_ready),
-      .m_axis_tdata(pixel_out),
-      .axis_prog_full(axis_prog_full)
+    // Coordinate Generation for edge pixels to feed into Hough Transform
+    wire [7:0] x;
+    wire [7:0] y;
+    wire coord_valid;
+
+    coordinate_gen COORD_GEN(
+        .clk(axi_clk), .rst(rst),
+        .pixel_in_valid(edge_valid),
+        .x_coord(x),
+        .y_coord(y),
+        .coord_valid(coord_valid)
     );
 
+    //sin and cos theta LUT
+    wire [4:0] theta_idx;
+    wire signed [7:0] cos_theta;
+    wire signed [7:0] sin_theta;
+
+    trig_lut TRIG_LUT(
+        .clk(axi_clk),
+        .theta_idx(theta_idx),
+        .cos_val(cos_theta),
+        .sin_val(sin_theta)
+    );
+
+    // Hough Voting
+    wire signed [9:0] rho_idx;
+    wire vote_valid;
+
+    hough_voting HOUGH_VOTE(
+        .clk(axi_clk), .rst(rst),
+        .pixel_in_valid(edge_valid),
+        .coord_valid(coord_valid),
+        .edge_pixel(edge_out),
+        .x_coord(x),
+        .y_coord(y),
+        .cos_theta(cos_theta),
+        .sin_theta(sin_theta),
+        .rho_out(rho_idx),
+        .theta_out(theta_idx),
+        .vote_valid(vote_valid)
+    );
+
+    // Hough Accumulator
+    hough_accumulator HOUGH_ACC(
+        .clk(axi_clk), .rst(rst),
+        .vote_valid(vote_valid),
+        .rho_in(rho_idx),
+        .theta_in(theta_idx),
+        .vote_done(vote_done),
+        .rho_out(rho_out),
+        .theta_out(theta_out)
+    );
+
+   
 endmodule
